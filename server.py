@@ -6,8 +6,15 @@ import re
 import ssl
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 import urllib.parse
 import urllib.request
+
+try:
+    import certifi
+except ImportError:
+    certifi = None
+
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -20,7 +27,8 @@ REPORTS = os.path.join(DATA, "denuncias.json")
 
 SLOT_SECONDS = 20 * 60
 LAT, LON = -23.5595, -46.7313  # Cidade Universitária (só para a fonte reserva)
-WEATHER_TTL = 5 * 60
+WEATHER_TTL = 15 * 60  # evita consultar as fontes a cada acesso
+MET_TTL = 3 * 60 * 60  # MET Norway recomenda intervalo mínimo de 3 h fora dos países nórdicos
 NO_WEATHER = {"temperatura": None, "vento": None, "umidade": None, "fonte": "indisponivel", "medido": None}
 STALE_OK = 90 * 60  # a estação publica de hora em hora; um dado de até 90 min ainda vale
 MAX_BODY = 5_000_000
@@ -28,10 +36,18 @@ MAX_BODY = 5_000_000
 MOD_SENHA = os.environ.get("MODERACAO_SENHA", "")
 
 SYSTEM_CA = "/etc/ssl/certs/ca-certificates.crt"
-SSL_CTX = ssl.create_default_context(cafile=SYSTEM_CA if os.path.exists(SYSTEM_CA) else None)
+# Usa o pacote certifi quando instalado; caso contrário, usa os certificados do sistema.
+if certifi is not None:
+    SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+else:
+    SSL_CTX = ssl.create_default_context(
+        cafile=SYSTEM_CA if os.path.exists(SYSTEM_CA) else None
+    )
 
 lock = threading.Lock()
-weather_cache = {"t": 0, "data": None}
+weather_fetch_lock = threading.Lock()  # impede consultas simultâneas às APIs
+weather_cache = {"t": 0, "data": None, "ok": 0}
+met_cache = {"t": 0, "data": None}
 
 
 def load(path):
@@ -50,7 +66,7 @@ def save(path, items):
 
 
 IAG_URL = "https://estacao.iag.usp.br/"
-HEADERS = {"User-Agent": "janelas-da-fau/1.0 (projeto academico FAU-USP)"}
+HEADERS = {"User-Agent": "janelas-da-fau/1.0 https://janelas-da-fau.onrender.com (projeto academico FAU-USP)"}
 
 
 def http_get(url):
@@ -103,33 +119,79 @@ def fetch_open_meteo():
     }
 
 
+def fetch_met_no():
+    """Fonte reserva independente: MET Norway, previsão global por coordenadas."""
+    if met_cache["data"] and time.time() - met_cache["t"] < MET_TTL:
+        return met_cache["data"]
+
+    query = urllib.parse.urlencode({"lat": f"{LAT:.4f}", "lon": f"{LON:.4f}"})
+    url = f"https://api.met.no/weatherapi/locationforecast/2.0/compact?{query}"
+    payload = json.loads(http_get(url))
+    item = payload["properties"]["timeseries"][0]
+    details = item["data"]["instant"]["details"]
+    timestamp = datetime.fromisoformat(
+        item["time"].replace("Z", "+00:00")
+    ).astimezone(timezone(timedelta(hours=-3)))
+    data = {
+        "temperatura": details["air_temperature"],
+        "vento": round(details["wind_speed"] * 3.6, 1),
+        "umidade": round(details["relative_humidity"]),
+        "fonte": "modelo",
+        "medido": timestamp.strftime("%Y-%m-%d %H:%M"),
+    }
+    met_cache.update(t=time.time(), data=data)
+    return data
+
+
 def agora_sp():
     """Data e hora de agora em São Paulo (UTC-3, sem horário de verão)."""
     return time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() - 3 * 3600))
 
 
 def fetch_weather():
-    if time.time() - weather_cache["t"] < WEATHER_TTL:
+    now = time.time()
+
+    # Responde imediatamente com o cache enquanto ele ainda é válido.
+    if now - weather_cache["t"] < WEATHER_TTL:
         return weather_cache["data"] or NO_WEATHER
-    data = None
-    for source in (lambda: parse_iag(http_get(IAG_URL)), fetch_open_meteo):
-        try:
-            data = source()
-            break
-        except Exception as e:  # noqa: BLE001 - qualquer falha cai para a próxima fonte
-            print("clima:", source, repr(e), flush=True)
-    if data:
-        # a fonte reserva arredonda o horário para os próximos 15 min; nunca mostra horário no futuro
-        if data.get("medido") and data["medido"] > agora_sp():
-            data["medido"] = agora_sp()
-        weather_cache.update(t=time.time(), data=data, ok=time.time())
-    elif weather_cache.get("data") and time.time() - weather_cache.get("ok", 0) < STALE_OK:
-        data = weather_cache["data"]
-        weather_cache["t"] = time.time()
-    else:
-        data = NO_WEATHER
+
+    # Apenas uma thread consulta as fontes; as demais reaproveitam o resultado.
+    with weather_fetch_lock:
+        now = time.time()
+        if now - weather_cache["t"] < WEATHER_TTL:
+            return weather_cache["data"] or NO_WEATHER
+
+        data = None
+        sources = (
+            ("estacao IAG", lambda: parse_iag(http_get(IAG_URL))),
+            ("Open-Meteo", fetch_open_meteo),
+            ("MET Norway", fetch_met_no),
+        )
+
+        for name, source in sources:
+            try:
+                data = source()
+                print(f"clima: dados recebidos de {name}", flush=True)
+                break
+            except Exception as e:
+                # 429 significa limite temporário: não repetir a chamada em loop.
+                print(f"clima: falha em {name}: {repr(e)}", flush=True)
+
+        if data:
+            if data.get("medido") and data["medido"] > agora_sp():
+                data["medido"] = agora_sp()
+            weather_cache.update(t=time.time(), data=data, ok=time.time())
+            return data
+
+        # Se as fontes falharem, conserva a última medição válida por até 90 min.
+        if weather_cache.get("data") and time.time() - weather_cache.get("ok", 0) < STALE_OK:
+            weather_cache["t"] = time.time()
+            print("clima: mantendo último dado válido em cache", flush=True)
+            return weather_cache["data"]
+
+        # Guarda temporariamente a falha para não martelar as APIs em cada acesso.
         weather_cache.update(t=time.time(), data=None)
-    return data
+        return NO_WEATHER
 
 
 def public(d):
@@ -297,22 +359,9 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"erro": "não encontrado"}, 404)
 
 
-
 if __name__ == "__main__":
     os.makedirs(DATA, exist_ok=True)
     port = int(os.environ.get("PORT", "8000"))
-
-    print("=== DIAGNÓSTICO DE CLIMA ===", flush=True)
-    print("OpenSSL:", ssl.OPENSSL_VERSION, flush=True)
-    print("Arquivo de certificados:", SYSTEM_CA, flush=True)
-    print("Certificado existe:", os.path.exists(SYSTEM_CA), flush=True)
-
-    try:
-        url = "https://api.open-meteo.com/v1/forecast?latitude=-23.55&longitude=-46.63&current=temperature_2m"
-        with urllib.request.urlopen(url, timeout=15, context=SSL_CTX) as r:
-            print("Teste Open-Meteo:", r.status, flush=True)
-    except Exception as e:
-        print("Falha no teste:", repr(e), flush=True)
-
     print(f"janelas da FAU em http://localhost:{port}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+
