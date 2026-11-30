@@ -302,3 +302,29 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8000"))
     print(f"janelas da FAU em http://localhost:{port}")
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+
+
+import ssl
+import certifi
+import requests
+
+print("=== TESTE DE CERTIFICADOS ===")
+print("Versão SSL:", ssl.OPENSSL_VERSION)
+print("Certificados CA:", certifi.where())
+print("Versão certifi:", certifi.__version__)
+
+try:
+    response = requests.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": -23.55,
+            "longitude": -46.63,
+            "current": "temperature_2m"
+        },
+        timeout=15
+    )
+    print("Open-Meteo:", response.status_code)
+    print(response.text[:500])
+
+except Exception as e:
+    print("Erro SSL/API:", repr(e))
