@@ -297,34 +297,22 @@ class Handler(SimpleHTTPRequestHandler):
         return self.send_json({"erro": "não encontrado"}, 404)
 
 
+
 if __name__ == "__main__":
     os.makedirs(DATA, exist_ok=True)
     port = int(os.environ.get("PORT", "8000"))
-    print(f"janelas da FAU em http://localhost:{port}")
+
+    print("=== DIAGNÓSTICO DE CLIMA ===", flush=True)
+    print("OpenSSL:", ssl.OPENSSL_VERSION, flush=True)
+    print("Arquivo de certificados:", SYSTEM_CA, flush=True)
+    print("Certificado existe:", os.path.exists(SYSTEM_CA), flush=True)
+
+    try:
+        url = "https://api.open-meteo.com/v1/forecast?latitude=-23.55&longitude=-46.63&current=temperature_2m"
+        with urllib.request.urlopen(url, timeout=15, context=SSL_CTX) as r:
+            print("Teste Open-Meteo:", r.status, flush=True)
+    except Exception as e:
+        print("Falha no teste:", repr(e), flush=True)
+
+    print(f"janelas da FAU em http://localhost:{port}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
-
-
-import ssl
-import certifi
-import requests
-
-print("=== TESTE DE CERTIFICADOS ===")
-print("Versão SSL:", ssl.OPENSSL_VERSION)
-print("Certificados CA:", certifi.where())
-print("Versão certifi:", certifi.__version__)
-
-try:
-    response = requests.get(
-        "https://api.open-meteo.com/v1/forecast",
-        params={
-            "latitude": -23.55,
-            "longitude": -46.63,
-            "current": "temperature_2m"
-        },
-        timeout=15
-    )
-    print("Open-Meteo:", response.status_code)
-    print(response.text[:500])
-
-except Exception as e:
-    print("Erro SSL/API:", repr(e))
