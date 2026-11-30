@@ -1,1 +1,2 @@
 # o site só usa a biblioteca padrão do Python
+certifi>=2025.1.31
