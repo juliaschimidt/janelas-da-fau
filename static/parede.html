@@ -26,7 +26,29 @@ body{background:#f2ecdf;background-image:radial-gradient(#14141418 1.4px,transpa
 .qr .code{width:80px;height:80px;flex:none}.qr .code svg{width:100%;height:100%;display:block}
 .q1{font-family:Pix;font-weight:700;font-size:17px;line-height:1.1}
 .q2{font-family:Cav;font-size:19px;line-height:1;margin-top:4px}
-.win .dd{inset:0}
+/* Correção de compatibilidade com navegadores de Smart TV */
+.win {
+  display: block !important;
+}
+
+.win .glass {
+  width: 100% !important;
+  height: 766px !important;
+  min-height: 766px !important;
+  aspect-ratio: auto !important;
+  position: relative;
+}
+
+.win .dd {
+  position: absolute;
+  inset: 0;
+}
+
+.win .dd canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 #cv{position:absolute;inset:0;width:100%;height:100%;display:block;transition:opacity .8s}
 #cv.out{opacity:0}
 .tmr{position:absolute;left:22px;top:18px;z-index:3;display:flex;align-items:center;gap:12px;padding:8px 16px;background:#fffaf0e6;border:3px solid var(--ink);box-shadow:4px 4px 0 #00000055;font-size:20px}
